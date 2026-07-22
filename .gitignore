@@ -1,0 +1,9 @@
+# Compiled binaries and data
+*.bin
+train
+*.dSYM
+# Logs
+*.log
+/tmp/*/ane_*.log
+# macOS metadata
+.DS_Store
