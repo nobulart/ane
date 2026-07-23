@@ -36,13 +36,18 @@ compute_precision=FLOAT16)`. Real trained weights (ResNet18 ImageNet, LRASPP seg
    reference, not a size win. INT8 is the deployable optimization.
 
 ## Recommendation
-- **Deploy INT8** for ResNet18 / LRASPP: half size, same-or-better latency, lower ANE bandwidth.
-- **Keep fp16** for CoraGCN-class tiny graph models.
+- **Deploy INT8 for CoraGCN**: lossless (0.808 test acc fp16=INT8, 0.0 drop on real Cora labels).
+- **Keep LRASPP at fp16**: INT8 costs 6.7 mIoU points on Pascal VOC2012 val (0.647→0.581) for a
+  2x size saving — not worth it for dense segmentation. Mixed-precision INT8 (protect decoder) is
+  the alternative if size is critical.
+- **ResNet18**: INT8 fidelity-backed (0.938 top-1 agreement, logit cos-dist 0.002); absolute
+  ImageNet top-1 is auth-gated. Ship INT8 unless ImageNet confirmation shows >1% drop.
 - Quantized models: `models/coreml_quantized/{ResNet18,LRASPP,CoraGCN}_{fp16,int8}.mlpackage`.
 
 ## Caveats
-- INT8 quantization error not yet validated for accuracy drop on the domain tasks (only latency/size
-  measured). For deployment, re-run the domain eval on INT8 weights to confirm <1% accuracy loss.
+- INT8 accuracy validated on real labeled sets: CoraGCN lossless (0.0 drop); LRASPP −6.7 mIoU on
+  VOC2012 val (see `INT8_VALIDATION_LABELED.md`). ResNet18 absolute ImageNet top-1 is auth-gated
+  (image-net.org credentials); its INT8 is output-fidelity-backed (0.938 agreement).
 - `torch 2.13.0` "untested with coremltools 9.0" but all conversions succeeded on both hosts.
 - INT8 weight warnings ("divide by zero" on zero-scale tensors) are benign (skip-connection/zero
   weights); models ran and produced valid latency.

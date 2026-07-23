@@ -24,7 +24,12 @@ Method: coremltools 9.0 `linear_quantize_weights` (OpLinearQuantizerConfig) on t
   partition bug where quantization was irrelevant (the graph never stayed on ANE).
 
 ## Recommendation
-- Deploy **INT8** for ResNet18 / LRASPP (half size, same/lower latency, lower ANE bandwidth).
-- Keep **fp16** for CoraGCN-class tiny graph models (no INT8 benefit, avoids quantization error risk).
+- **Deploy INT8 for CoraGCN** (lossless: 0.808 test acc both; halves nothing meaningful but no risk).
+- **Keep LRASPP at fp16**: INT8 costs 6.7 mIoU points on Pascal VOC2012 val (0.647→0.581) for a
+  2x size saving — not worth it for dense segmentation. If size matters, use mixed-precision INT8
+  protecting the decoder.
+- **ResNet18**: INT8 fidelity-backed (0.938 top-1 agreement, logit cos-dist 0.002); absolute
+  ImageNet top-1 is auth-gated. Ship INT8 unless ImageNet confirmation shows >1% drop.
+- (Earlier "deploy INT8 for LRASPP" superseded by `INT8_VALIDATION_LABELED.md`.)
 
 Host: M3 Max. Reproduce: `python models/quantize_bench.py --tag "M3 Max"`
