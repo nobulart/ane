@@ -1,0 +1,194 @@
+ì
+
+x*	
+ Ä†ÄR
+linear_1
+*
+  êÄ¢Â¢4
+#com.github.apple.coremltools.sourcetorch==2.13.0¢@
++com.github.apple.coremltools.source_dialectTorchExport::ATEN¢:
+,com.github.apple.coremltools.conversion_date
+2026-07-23¢+
+$com.github.apple.coremltools.version9.0≤˜É
+main˙
+
+
+x
+
+ 
+ÄCoreML6‘
+
+CoreML6»
+linear_1f
+const
+x_to_fp16_dtype_0
+*'
+name
+
+"
+x_to_fp16_dtype_0*
+val
+
+
+"
+fp16¶
+const-
+p_fc_0_weight_to_fp16
+
+
+Ä
+Ä*+
+name#
+
+"
+p_fc_0_weight_to_fp16*A
+val:
+
+
+Ä
+Ä*"
+@model_path/weights/weight.bin@ñ
+const$
+p_fc_0_bias_to_fp16
+
+
+Ä*)
+name!
+
+"
+p_fc_0_bias_to_fp16*<
+val5
+
+
+Ä*$
+@model_path/weights/weight.binÄÅr
+cast
+
+x
+
+x
+dtype
+
+x_to_fp16_dtype_0 
+	x_to_fp16
+
+
+ 
+Ä*
+name
+
+
+"
+cast_1∑
+linear
+x
+
+	x_to_fp16
+bias
+
+p_fc_0_bias_to_fp16#
+weight
+
+p_fc_0_weight_to_fp16)
+linear_0_cast_fp16
+
+
+ 
+Ä*(
+name 
+
+"
+linear_0_cast_fp16p
+relu
+x
+
+linear_0_cast_fp16%
+relu_cast_fp16
+
+
+ 
+Ä*$
+name
+
+"
+relu_cast_fp16¶
+const,
+p_fc_2_weight_to_fp16
+
+
+ 
+Ä*+
+name#
+
+"
+p_fc_2_weight_to_fp16*B
+val;
+
+
+ 
+Ä*$
+@model_path/weights/weight.bin¿Öî
+const#
+p_fc_2_bias_to_fp16
+
+
+
+ *)
+name!
+
+"
+p_fc_2_bias_to_fp16*;
+val4
+
+
+
+ *$
+@model_path/weights/weight.binÄÜ±
+linear
+x
+
+relu_cast_fp16
+bias
+
+p_fc_2_bias_to_fp16#
+weight
+
+p_fc_2_weight_to_fp16
+linear_1
+
+
+ 
+ *(
+name 
+
+"
+linear_1_cast_fp16"Ï
+	buildInfoﬁ"
+
+
+À"»
+6
+!
+
+"
+coremltools-version
+	
+"
+9.0
+A
+)
+!
+"
+coremltools-component-torch
+
+
+"
+2.13.0
+K
+(
+ 
+"
+coremltools-source-dialect
+
+"
+TorchExport::ATEN

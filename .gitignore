@@ -1,9 +1,28 @@
-# Compiled binaries and data
-*.bin
-train
-*.dSYM
-# Logs
+# Python
+__pycache__/
+*.pyc
+.venv_ort_b/
+venv_homebrew_310/
+*.egg-info/
+
+# Datasets (regenerable via torch_geometric / PyG Planetoid) — anchor to top-level only,
+# so we DON'T accidentally ignore the Data/ weight folders inside *.mlpackage bundles.
+/data/
+/training_data/
+
+# Stale / intermediate telemetry from the old Phase-2 stub
+field_data/
+
+# Build artifacts
+*.fdb_latexmk
+*.fls
+*.aux
 *.log
-/tmp/*/ane_*.log
-# macOS metadata
+*.out
+*.bbl
+*.blg
 .DS_Store
+
+# Empty scaffold dirs
+models/converted/
+models/coreml_converted/

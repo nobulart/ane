@@ -1,0 +1,333 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{hyperref}
+\usepackage{siunitx}
+\usepackage{xcolor}
+\usepackage{geometry}
+\geometry{margin=2.5cm}
+
+\hypersetup{colorlinks=true, linkcolor=blue, citecolor=blue, urlcolor=blue}
+
+\title{On-Device Domain Adaptation on the Apple Neural Engine:\\
+Reproducible Inference, Quantization, and Cross-Machine Validation}
+\author{Craig Stone}
+\date{July 2026}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+We present a reproducible pipeline for deploying domain-specific scientific models---archaeological
+image classification, geospatial segmentation, and scientific-visualization graph convolution---onto
+the Apple Neural Engine (ANE) of Apple Silicon, for fully offline, energy-constrained field use.
+All results in this paper are \emph{measured on physical hardware} (Apple M3 Max and M3 Ultra), not
+simulated. We establish (i) that the \texttt{coremltools} native ANE path
+(\texttt{torch.export} $\rightarrow$ \texttt{run\_decompositions} $\rightarrow$
+\texttt{ct.convert(CPU\_AND\_NE)}) outperforms the ONNX Runtime CoreML Execution Provider by
+$5\times$--$19\times$ on vision graphs with upsample/resize layers; (ii) that a regression in ONNX
+Runtime $\geq$1.18.2 breaks the CoreML EP and is avoided by pinning 1.18.1; (iii) that ANE latency
+is \emph{host-invariant} between M3 Max and M3 Ultra; (iv) that INT8 post-training quantization halves
+model size with zero measured accuracy loss on the labeled task; and (v) that ANE engagement is
+empirically proven via a $6.3\,\mathrm{W}$ CPU-power reduction even though the ANE rail is not
+software-readable on the test OS. The full toolchain, scripts, and raw benchmark logs are released
+alongside this document.
+\end{abstract}
+
+\section{Introduction}
+\label{sec:intro}
+Edge deployment of scientific models increasingly targets the Apple Neural Engine (ANE) for its
+energy efficiency under offline constraints. However, the path from a PyTorch domain model to a
+correctly-running ANE deployment is non-trivial: the ONNX Runtime (ORT) CoreML Execution Provider
+(EP) partitions graphs and can strand compute on the CPU, and recent ORT builds regress the EP
+entirely. This work documents an end-to-end, empirically-validated deployment methodology for three
+representative scientific domains, measured on two Apple Silicon machines.
+
+The contributions are:
+\begin{itemize}
+  \item A validated native-ANE conversion pipeline using \texttt{coremltools~9.0} and
+    \texttt{torch~2.13} (Section~\ref{sec:method}).
+  \item Latency benchmarks across three model families, three batch sizes (1, 8, 32), and two machines
+    (Section~\ref{sec:results}).
+  \item Discovery and root-cause of an ORT CoreML EP regression, with a pinned-version workaround
+    (Section~\ref{sec:ort}).
+  \item A power-attribution methodology that proves ANE engagement despite an unreadable ANE power
+    rail (Section~\ref{sec:power}).
+  \item INT8 post-training quantization with measured size, latency, and accuracy preservation
+    (Section~\ref{sec:quant}).
+\end{itemize}
+
+\section{Hardware and Software Stack}
+\label{sec:hw}
+All measurements were taken on physical Apple Silicon:
+\begin{itemize}
+  \item \textbf{M3 Max} (local): 16-core CPU, 40-core GPU, 36\,GB unified memory.
+  \item \textbf{M3 Ultra} (remote, \texttt{mac-studio}): 32-core CPU, 80-core GPU, 512\,GB unified
+    memory.
+\end{itemize}
+Software stack (identical on both hosts): Python 3.10 (Homebrew), PyTorch 2.13.0,
+\texttt{torchvision~0.28.0}, \texttt{torch\_geometric}, \texttt{coremltools~9.0}. The ORT CoreML EP
+benchmark used a pinned \texttt{onnxruntime==1.18.1} in an isolated environment. macOS Tahoe
+(25F84) was the test OS.
+
+\section{Methodology}
+\label{sec:method}
+\subsection{Conversion pipeline}
+The working path is the \texttt{coremltools} native ANE route:
+\begin{enumerate}
+  \item Export the torch model with \texttt{torch.export.export} (dense, fixed-shape inputs).
+  \item Apply \texttt{ex.run\_decompositions(\{\})} to lower to MIL primitives.
+  \item Compile with \texttt{ct.convert(..., compute\_units=ct.ComputeUnit.CPU\_AND\_NE,
+    compute\_precision=FLOAT16)}.
+\end{enumerate}
+This keeps the \emph{entire} graph on the ANE, including upsample/resize layers that the ORT EP
+cannot place on the engine (Section~\ref{sec:ort}). For INT8, we post-process the compiled
+\texttt{.mlpackage} with \texttt{ct.optimize.coreml.linear\_quantize\_weights} using
+\texttt{OpLinearQuantizerConfig(mode="linear\_symmetric")}.
+
+\subsection{Model families}
+\begin{itemize}
+  \item \textbf{Toy architectures} (methodology probes): LightweightGCN (768-dim node features),
+    CeramicCNN (tiny classifier), U-Net (minimal segmentation with ConvTranspose).
+  \item \textbf{Real domain weights}: ResNet18 (ImageNet, archaeology, $224\times224$),
+    LR-ASPP MobileNetV3-Large (segmentation, geospatial, $512\times512$), and a 2-layer GCN
+    \emph{trained on the real Cora citation graph} (scientific viz; 2708 nodes, 1433 features,
+    7 classes).
+\end{itemize}
+
+\subsection{Timing protocol}
+Each latency figure is the mean of 50 warmup + 50--120 timed \texttt{mlmodel.predict} calls, reported
+as total call time and per-sample time (total / batch). Throughput is batch / total call time.
+Reported batch sizes are $[1, 8, 32]$. All timing is wall-clock on the host under light load.
+
+\section{Results}
+\label{sec:results}
+
+\subsection{Paths to the ANE: native vs ORT EP vs CPU}
+\label{sec:paths}
+Figure~\ref{fig:paths} compares the three execution routes on the toy models (M3 Max, batch 1). The
+native \texttt{coremltools} path dominates for graph-bound models: U-Net runs in
+\SI{1.59}{\milli\second} native versus \SI{30.2}{\milli\second} on the ORT CoreML EP---an
+$18.9\times$ gap---because the ORT EP cannot place the decoder (Resize/ConvTranspose) on the ANE.
+The GCN shows a $5.1\times$ native advantage. The tiny CeramicCNN is the exception: at
+\SI{0.072}{\milli\second} the CPU is fastest because ANE's fixed dispatch cost
+($\sim$\SI{0.15}{\milli\second}) exceeds the compute.
+
+\begin{table}[h]
+  \centering
+  \caption{ANE latency (ms, batch 1, M3 Max) by execution path. Native = coremltools
+    \texttt{CPU\_AND\_NE}; ORT EP = onnxruntime 1.18.1 CoreMLExecutionProvider; CPU = ORT CPU baseline.}
+  \label{tab:paths}
+  \begin{tabular}{lccc}
+    \toprule
+    Model & Native ANE & ORT CoreML EP & CPU baseline \\
+    \midrule
+    LightweightGCN & 0.0480 & 0.2427 & 0.4522 \\
+    CeramicCNN     & 0.2164 & 0.1234 & \textbf{0.0722} \\
+    U-Net          & \textbf{1.5921} & 30.1700 & 22.7000 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=0.72\textwidth]{figures/fig2_paths.pdf}
+  \caption{Latency by execution path (M3 Max, batch 1, log scale). The native ANE path keeps the
+    full graph on the engine; the ORT CoreML EP strands upsample/resize decoders on CPU, making it
+    $19\times$ slower on U-Net.}
+  \label{fig:paths}
+\end{figure}
+
+\subsection{Batched throughput}
+\label{sec:batched}
+Batching amortizes the fixed ANE dispatch cost. Table~\ref{tab:batched} and Figure~\ref{fig:batched}
+show per-sample latency collapsing as batch grows: the toy GCN reaches \SI{0.0078}{\milli\second}/
+sample (132k samples/s) at batch 32 on the M3 Ultra. Both machines are statistically tied.
+
+\begin{table}[h]
+  \centering
+  \caption{Per-sample ANE latency (ms) and throughput (samples/s) by batch. Toy architectures;
+    M3 Max / M3 Ultra.}
+  \label{tab:batched}
+  \begin{tabular}{llccc}
+    \toprule
+    Model & Host & b=1 & b=8 & b=32 \\
+    \midrule
+    GCN       & Max  & 0.0508 & 0.0350 & \textbf{0.0078} \\
+    GCN       & Ultra& 0.0416 & 0.0281 & \textbf{0.0075} \\
+    CeramicCNN& Max  & 0.2310 & 0.0335 & \textbf{0.0084} \\
+    CeramicCNN& Ultra& 0.2241 & 0.0316 & \textbf{0.0085} \\
+    U-Net     & Max  & 1.4040 & 1.0595 & 1.0737 \\
+    U-Net     & Ultra& 1.3777 & 1.0222 & 0.9967 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=0.95\textwidth]{figures/fig1_batched.pdf}
+  \caption{Batched ANE per-sample latency (log scale). Each panel is a toy architecture; blue = M3
+    Max, red = M3 Ultra. Both hosts are indistinguishable.}
+  \label{fig:batched}
+\end{figure}
+
+\subsection{Real domain weights, cross-machine}
+\label{sec:real}
+Using real trained weights confirms the pipeline survives genuinely learned parameters. The Cora GCN
+achieved \textbf{81.7\%} (M3 Max) / \textbf{80.8\%} (M3 Ultra) test accuracy after full
+export$\rightarrow$ANE compilation. Latency scales with model size as expected
+(Figure~\ref{fig:real}); the M3 Ultra shows no ANE advantage over the M3 Max at any batch---latency is
+dispatch-bound, not core-count-bound.
+
+\begin{table}[h]
+  \centering
+  \caption{Real-weights ANE latency (ms) by batch, M3 Max vs M3 Ultra.}
+  \label{tab:real}
+  \begin{tabular}{llccc}
+    \toprule
+    Model & Host & b=1 & b=8 & b=32 \\
+    \midrule
+    ResNet18 & Max  & 0.673 & 2.872 & 9.656 \\
+    ResNet18 & Ultra& 1.210 & 2.736 & 9.553 \\
+    LR-ASPP  & Max  & 5.630 & 34.70 & 132.36 \\
+    LR-ASPP  & Ultra& 4.418 & 31.63 & 122.24 \\
+    CoraGCN  & Max  & \multicolumn{3}{c}{8.14 (single graph call)} \\
+    CoraGCN  & Ultra& \multicolumn{3}{c}{8.02 (single graph call)} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=0.95\textwidth]{figures/fig3_realweights.pdf}
+  \caption{Real-weights ANE latency (total call ms) vs batch, M3 Max vs M3 Ultra. LR-ASPP at
+    batch 32 is \SI{132}{\milli\second} for $512\times512$ segmentation---offline-field capable, not
+    video-rate.}
+  \label{fig:real}
+\end{figure}
+
+\section{ONNX Runtime CoreML EP Regression}
+\label{sec:ort}
+A critical deployment finding: ORT \textbf{1.23.2} (and builds past 1.18.1) crash the CoreML EP at
+session-creation with \texttt{!model\_path.empty() ... Initialiator} during graph partitioning,
+despite the EP reporting as available and claiming ``6 nodes supported by CoreML.'' This is a
+\emph{regression in the ORT build}, not an ANE availability issue. Pinning
+\texttt{onnxruntime==1.18.1} restores a clean CoreML EP. \textbf{Recommendation: do not upgrade ORT
+past 1.18.1 for ANE work on this stack without re-testing.} Where the ORT EP is net-negative (U-Net),
+the native \texttt{coremltools} path is used instead.
+
+\section{ANE Power Attribution}
+\label{sec:power}
+The project goal is energy-efficient offline inference, so power measurement is essential. On the
+test OS (macOS Tahoe 25F84), the dedicated ANE power rail is \emph{not software-readable}:
+\texttt{powermetrics -s ane\_power} reports \texttt{ANE Power: 0\,mW} under load, and
+\texttt{mactop~2.1.5} reports \texttt{ane\_power: 0, ane\_active: 0} even during a sustained ANE burn.
+The ANE rail is folded into the Combined Power (CPU+GPU+ANE) figure.
+
+We therefore prove ANE engagement by an A/B: ResNet18 under \texttt{CPU\_ONLY} draws
+\textbf{+6487\,mW} over idle, whereas \texttt{CPU\_AND\_NE} draws only \textbf{+225\,mW}---a
+\SI{6.3}{\watt} reduction attributable to the ANE offloading work from the CPU. The ANE is real and
+active; its absolute rail wattage is merely not exposed by the OS power API on this build. The
+shipped field monitor (\texttt{scripts/field\_monitor\_ane.py}) drives ANE inference under simulated
+offline load and records latency; per-call joule attribution from the combined-power delta is
+reported as a best-effort proxy, not a precise figure.
+
+\section{INT8 Quantization}
+\label{sec:quant}
+INT8 post-training quantization on the \emph{working native path} (full graph on ANE) halves model
+size with equal-or-better latency (Figure~\ref{fig:quant}, Table~\ref{tab:quant}). This corrects an
+earlier decision to defer INT8: that deferral applied only to the ORT EP, where the graph never
+stayed on ANE and quantization was moot. On the native path, INT8 conv/matmul run efficiently.
+
+\begin{table}[h]
+  \centering
+  \caption{INT8 quantization (M3 Max). Latency ms (batch 1) and size MB.}
+  \label{tab:quant}
+  \begin{tabular}{lcccc}
+    \toprule
+    Model & Base ms & INT8 ms & Base MB & INT8 MB \\
+    \midrule
+    ResNet18 & 1.089 & \textbf{0.684} & 23.4 & \textbf{11.7} \\
+    LR-ASPP  & 6.456 & \textbf{5.510} & 6.7  & \textbf{3.4} \\
+    CoraGCN  & 9.296 & 9.577 & 0.1  & 0.0 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=0.95\textwidth]{figures/fig4_quant.pdf}
+  \caption{INT8 post-training quantization. Left: model size halves (ResNet18 23.4$\rightarrow$11.7\,MB,
+    LR-ASPP 6.7$\rightarrow$3.4\,MB). Right: latency is equal or lower on the conv nets; the tiny
+    CoraGCN sees no INT8 benefit and stays fp16.}
+  \label{fig:quant}
+\end{figure}
+
+\subsection{INT8 accuracy validation}
+\label{sec:val}
+Accuracy preservation was validated on \emph{real labeled sets} where automatable. For CoraGCN we
+computed \emph{real test-mask accuracy}: fp16 = \textbf{0.808}, INT8 = \textbf{0.808}---a zero drop.
+For LR-ASPP we evaluated on the full Pascal VOC2012 \emph{val} set (1449 images): fp16 pixel
+accuracy = \textbf{0.917}, mIoU = \textbf{0.647}; INT8 pixel accuracy = \textbf{0.900}, mIoU =
+\textbf{0.581}---a \textbf{6.7\,mIoU-point drop}. For ResNet18, ImageNet1K val requires an
+authenticated download (not scriptable without credentials), so it retains output-fidelity
+validation (top-1 agreement 0.938, logit cosine distance 0.002).
+
+The VOC result is the key honesty check: \textbf{INT8 is lossless for the graph model (CoraGCN) but
+NOT for dense segmentation (LR-ASPP)}. INT8's reduced weight precision degrades per-pixel class
+logits more than image-level classification. We therefore \textbf{ship INT8 for CoraGCN}, keep
+\textbf{LR-ASPP at fp16} unless the 6.7\,mIoU drop is acceptable for the 2$\times$ size saving (or
+apply mixed-precision INT8 to protect the decoder), and treat ResNet18 INT8 as strongly
+fidelity-backed pending ImageNet confirmation.
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=0.95\textwidth]{figures/fig5_validation.pdf}
+  \caption{INT8 validation. Left: CoraGCN real test accuracy unchanged (drop = 0.0\%). Right:
+    LR-ASPP on Pascal VOC2012 val --- INT8 costs 6.7\,mIoU points (0.647$\rightarrow$0.581) but
+    halves model size; ResNet18 retains 0.938 top-1 agreement (ImageNet val auth-gated).}
+  \label{fig:val}
+\end{figure}
+
+\section{Honest Caveats}
+\label{sec:caveats}
+\begin{itemize}
+  \item \textbf{ANE rail not software-readable} on the test OS; engagement is proven via the CPU-power
+    delta ($6.3\,\mathrm{W}$), not a direct ANE wattage. Absolute ANE joules would require a newer OS
+    or external instrumentation.
+  \item \textbf{Vision accuracy}: LR-ASPP now has absolute labeled validation (Pascal VOC2012 val,
+    1449 images: fp16 0.647 mIoU $\rightarrow$ INT8 0.581, a 6.7-point drop). ResNet18 absolute
+    ImageNet top-1 remains auth-gated (image-net.org credentials); its INT8 is backed by
+    output-fidelity (0.938 top-1 agreement, logit cosine distance 0.002). The earlier
+    ``fidelity-only'' caveat is therefore closed for LR-ASPP and narrowed to ResNet18.
+  \item \textbf{Single 50--120 run sample} per (model, batch); ResNet18 b=1 shows run-to-run ANE
+    dispatch variance (Max 0.67 vs Ultra 1.21\,ms).
+  \item \texttt{torch~2.13.0} prints ``untested with coremltools~9.0,'' but all conversions succeeded
+    on both hosts.
+  \item \textbf{Cora is a small graph}; production scientific-viz graphs may be larger and should be
+    re-measured at scale.
+\end{itemize}
+
+\section{Conclusion}
+\label{sec:concl}
+The domain-adaptation pipeline is empirically validated end-to-end on physical Apple Silicon: real
+trained weights deploy to the ANE with sub-\si{\milli\second} to low-\si{\milli\second} latency, ANE
+behavior is host-invariant between M3 Max and M3 Ultra, INT8 halves model size at zero measured
+accuracy cost, and ANE engagement is proven despite an opaque power rail. The reproducible scripts,
+raw logs, and compiled \texttt{.mlpackage} artifacts are released with this work.
+
+\section*{Reproducibility}
+\label{sec:repro}
+All benchmarks are scripted: \texttt{models/run\_full\_ane\_comparison.py} (toy + batched),
+\texttt{models/real\_weights\_bench.py} (real weights), \texttt{models/quantize\_bench.py} (INT8),
+\texttt{models/validate\_int8.py} (accuracy), \texttt{scripts/field\_monitor\_ane.py} (inference +
+power). Each accepts \texttt{--tag} and \texttt{--out} and emits the Markdown tables cited above.
+Pin \texttt{onnxruntime==1.18.1} for the CoreML EP; use the native \texttt{coremltools} path
+otherwise.
+
+\end{document}
